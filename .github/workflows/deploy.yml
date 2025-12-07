@@ -1,0 +1,121 @@
+name: Script Studio CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+          cache: "npm"
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          npm ci
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Run backend tests
+        run: |
+          cd backend
+          npm test
+
+      # Optional: only if you have frontend tests
+      # - name: Run frontend tests
+      #   run: |
+      #     cd frontend
+      #     npm test
+
+      # ---- DEPLOYMENT SECTION (only on push to main) ----
+
+      - name: Authenticate to Google Cloud
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: google-github-actions/auth@v1
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Set up Google Cloud CLI
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Configure Docker for Google Cloud
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          gcloud auth configure-docker
+
+      - name: Build and push backend image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cd backend
+          docker build -t gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-backend:${{ github.sha }} .
+          docker push gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-backend:${{ github.sha }}
+
+      - name: Deploy backend to Cloud Run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          gcloud run deploy script-studio-backend \
+            --image gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-backend:${{ github.sha }} \
+            --region ${{ secrets.GCP_REGION }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 8080 \
+            --memory 512Mi \
+            --cpu 1
+
+      - name: Get backend URL
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: backend-url
+        run: |
+          URL=$(gcloud run services describe script-studio-backend --region=${{ secrets.GCP_REGION }} --format='value(status.url)')
+          echo "BACKEND_URL=$URL" >> $GITHUB_OUTPUT
+          echo "Backend URL: $URL"
+
+      - name: Build and push frontend image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cd frontend
+          BACKEND_URL="${{ steps.backend-url.outputs.BACKEND_URL }}"
+          echo "Using backend URL: $BACKEND_URL"
+          docker build \
+            --build-arg VITE_API_BASE_URL=$BACKEND_URL \
+            -t gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-frontend:${{ github.sha }} .
+          docker push gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-frontend:${{ github.sha }}
+
+      - name: Deploy frontend to Cloud Run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          gcloud run deploy script-studio-frontend \
+            --image gcr.io/${{ secrets.GCP_PROJECT_ID }}/script-studio-frontend:${{ github.sha }} \
+            --region ${{ secrets.GCP_REGION }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 80 \
+            --memory 512Mi \
+            --cpu 1
+
+      - name: Get deployed URLs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "Backend URL: $(gcloud run services describe script-studio-backend --region=${{ secrets.GCP_REGION }} --format='value(status.url)')"
+          echo "Frontend URL: $(gcloud run services describe script-studio-frontend --region=${{ secrets.GCP_REGION }} --format='value(status.url)')"
