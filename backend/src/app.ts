@@ -152,6 +152,12 @@ app.post("/api/edit", async (req, res) => {
             ].join("\n"),
           },
         ],
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
       }
     );
 
