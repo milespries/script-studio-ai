@@ -56,6 +56,15 @@ export function ScriptStudioPage() {
     end: number;
   } | null>(null);
 
+  // New: pending AI suggestion that user must approve/reject
+  const [pendingReplacement, setPendingReplacement] = useState<string | null>(
+    null
+  );
+  const [pendingRange, setPendingRange] = useState<{
+    start: number;
+    end: number;
+  } | null>(null);
+
   // 🔐 Persist core fields whenever they change
   useEffect(() => {
     try {
@@ -71,7 +80,7 @@ export function ScriptStudioPage() {
   }, [prompt, script, lengthMinutes]);
 
   // 🔁 Apply pending selection once script + DOM are updated
-   useEffect(() => {
+  useEffect(() => {
     if (!pendingSelection) return;
     const el = scriptRef.current;
     if (!el) return;
@@ -135,11 +144,13 @@ export function ScriptStudioPage() {
     setSelectedText("");
     setEditInstruction("");
     setEditError(null);
+    setPendingReplacement(null);
+    setPendingRange(null);
   }
 
   function handleScriptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     setScript(e.target.value);
-    // Text changed -> old indices may be invalid
+    // Text changed -> old indices and pending edits may be invalid
     clearSelectionState();
   }
 
@@ -160,13 +171,15 @@ export function ScriptStudioPage() {
     setSelectionEnd(end);
     setSelectedText(selected);
     setEditError(null);
+    // Clear any previous suggestion if user changes selection
+    setPendingReplacement(null);
+    setPendingRange(null);
   }
 
   function handleScriptSelect() {
     updateSelectionFromTextarea();
   }
 
-  // Optional: when focusing manually, re-apply selection
   function handleScriptFocus() {
     if (
       scriptRef.current &&
@@ -216,26 +229,10 @@ export function ScriptStudioPage() {
       const data = await response.json();
       const replacement: string = data.replacement ?? selectedText;
 
-      // Save for undo
-      setLastScript(script);
-
-      // Build updated script
-      const before = script.slice(0, selectionStart);
-      const after = script.slice(selectionEnd);
-      const updatedScript = before + replacement + after;
-
-      // New selection should cover the replacement text
-      const newStart = selectionStart;
-      const newEnd = selectionStart + replacement.length;
-
-      setScript(updatedScript);
-      setSelectionStart(newStart);
-      setSelectionEnd(newEnd);
-      setSelectedText(replacement);
-      setEditInstruction("");
-
-      // Mark that we want to re-focus and re-highlight this range
-      setPendingSelection({ start: newStart, end: newEnd });
+      // Do NOT immediately apply the edit.
+      // Store it as a suggestion the user can approve/reject.
+      setPendingReplacement(replacement);
+      setPendingRange({ start: selectionStart, end: selectionEnd });
     } catch (err: any) {
       console.error(err);
       setEditError(
@@ -244,6 +241,44 @@ export function ScriptStudioPage() {
     } finally {
       setIsEditing(false);
     }
+  }
+
+  function handleAcceptEdit() {
+    if (!pendingReplacement || !pendingRange || !script) return;
+
+    const { start, end } = pendingRange;
+
+    // Save for undo
+    setLastScript(script);
+
+    // Build updated script
+    const before = script.slice(0, start);
+    const after = script.slice(end);
+    const updatedScript = before + pendingReplacement + after;
+
+    const newStart = start;
+    const newEnd = start + pendingReplacement.length;
+
+    setScript(updatedScript);
+    setSelectionStart(newStart);
+    setSelectionEnd(newEnd);
+    setSelectedText(pendingReplacement);
+    setEditInstruction("");
+    setEditError(null);
+
+    // Clear pending suggestion
+    setPendingReplacement(null);
+    setPendingRange(null);
+
+    // Re-focus and re-highlight the new text
+    setPendingSelection({ start: newStart, end: newEnd });
+  }
+
+  function handleRejectEdit() {
+    // Keep the original script and selection, just discard the suggestion
+    setPendingReplacement(null);
+    setPendingRange(null);
+    setEditError(null);
   }
 
   function handleUndoLastEdit() {
@@ -258,6 +293,8 @@ export function ScriptStudioPage() {
     selectionEnd !== null &&
     selectionStart !== selectionEnd &&
     !!selectedText;
+
+  const hasPendingSuggestion = !!pendingReplacement && !!pendingRange;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -350,7 +387,9 @@ export function ScriptStudioPage() {
                   </button>
                 )}
                 <span className="text-[11px] text-slate-500">
-                  {hasSelection
+                  {hasPendingSuggestion
+                    ? "Review AI suggestion"
+                    : hasSelection
                     ? "Selection locked for AI edit"
                     : script
                     ? "Select text to edit"
@@ -401,14 +440,42 @@ export function ScriptStudioPage() {
                   </p>
                 )}
 
-                <div className="flex justify-end">
+                {/* If we have a pending AI suggestion, show preview + approve/reject */}
+                {hasPendingSuggestion && (
+                  <div className="mt-2 space-y-2 rounded border border-slate-800 bg-slate-900/80 p-2">
+                    <div className="text-[11px] font-medium text-indigo-300">
+                      AI suggestion
+                    </div>
+                    <div className="max-h-16 overflow-y-auto rounded border border-slate-800 bg-slate-950 px-2 py-1 text-[11px] text-slate-200">
+                      {pendingReplacement}
+                    </div>
+                    <div className="mt-2 flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRejectEdit}
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500"
+                      >
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAcceptEdit}
+                        className="rounded bg-indigo-500 px-3 py-1 text-[11px] font-medium text-white hover:bg-indigo-400"
+                      >
+                        Accept change
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-2 flex justify-end">
                   <button
                     type="button"
                     onClick={handleEditSelection}
                     disabled={isEditing}
                     className="rounded-md bg-indigo-500 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-70"
                   >
-                    {isEditing ? "Rewriting…" : "Rewrite selection with AI"}
+                    {isEditing ? "Asking AI…" : "Rewrite selection with AI"}
                   </button>
                 </div>
               </div>
