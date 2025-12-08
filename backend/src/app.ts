@@ -4,7 +4,7 @@ import path from "path";
 import dotenv from "dotenv";
 import axios from "axios";
 
-// Only load .env in non-production environments
+// Load .env only outside production
 if (process.env.NODE_ENV !== "production") {
   dotenv.config({
     path: path.resolve(__dirname, "../../.env"),
@@ -16,15 +16,63 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+type AiConfig = {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  mode: "demo" | "custom";
+};
+
+function getAiConfig(fromBody: { userApiKey?: string; userModel?: string }): AiConfig {
+  const baseUrl =
+    process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
+
+  const trimmedKey = fromBody.userApiKey?.trim();
+  const trimmedModel = fromBody.userModel?.trim();
+
+  // Custom mode: user provides their own OpenRouter API key
+  if (trimmedKey && trimmedKey.length > 0) {
+    const model =
+      trimmedModel && trimmedModel.length > 0
+        ? trimmedModel
+        : process.env.OPENROUTER_MODEL || "openai/gpt-5.1";
+
+    return {
+      apiKey: trimmedKey,
+      baseUrl,
+      model,
+      mode: "custom",
+    };
+  }
+
+  // Demo mode: use shared key + fixed model
+  const sharedKey = process.env.OPENROUTER_API_KEY;
+  if (!sharedKey) {
+    throw new Error("Missing OPENROUTER_API_KEY for demo mode");
+  }
+
+  const demoModel =
+    process.env.OPENROUTER_MODEL || "openai/gpt-4.1";
+
+  return {
+    apiKey: sharedKey,
+    baseUrl,
+    model: demoModel,
+    mode: "demo",
+  };
+}
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
 app.post("/api/generate", async (req, res) => {
-  const { prompt, lengthMinutes } = req.body as {
+  const { prompt, lengthMinutes, userApiKey, userModel } = req.body as {
     prompt?: string;
     lengthMinutes?: number;
+    userApiKey?: string;
+    userModel?: string;
   };
 
   if (!prompt || typeof prompt !== "string") {
@@ -32,31 +80,31 @@ app.post("/api/generate", async (req, res) => {
   }
 
   let minutes = Number(lengthMinutes);
-  if (Number.isNaN(minutes) || minutes < 1 || minutes > 5) {
+  if (Number.isNaN(minutes) || minutes < 1 || minutes > 10) {
     minutes = 3;
   }
 
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  const baseUrl = process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
-  const model = process.env.OPENROUTER_MODEL || "openai/gpt-5";
-
-  if (!apiKey) {
-    console.error("Missing OPENROUTER_API_KEY");
+  let config: AiConfig;
+  try {
+    config = getAiConfig({ userApiKey, userModel });
+  } catch (err: any) {
+    console.error("AI config error:", err.message);
     return res.status(500).json({ error: "Server not configured for AI" });
   }
 
   try {
     const systemPrompt = [
-      "You are an AI script writer for short-form video content.",
+      "You are an AI script writer for social and short-form video content.",
       `Write a script for a video that is roughly ${minutes} minute(s) long.`,
       "Write it as a script the creator can read out loud.",
-      "Do not include explanations, notes, or analysis. Only return the script text.",
+      "Do not include explanations, notes, or analysis.",
+      "Only return the script text the creator should read.",
     ].join(" ");
 
     const response = await axios.post(
-      `${baseUrl}/chat/completions`,
+      `${config.baseUrl}/chat/completions`,
       {
-        model,
+        model: config.model,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: prompt },
@@ -64,7 +112,7 @@ app.post("/api/generate", async (req, res) => {
       },
       {
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${config.apiKey}`,
           "Content-Type": "application/json",
         },
       }
@@ -74,20 +122,34 @@ app.post("/api/generate", async (req, res) => {
       response.data?.choices?.[0]?.message?.content ??
       "Sorry, I couldn't generate a script.";
 
-    res.json({ script });
+    res.json({
+      script,
+      mode: config.mode,
+      modelUsed: config.model,
+    });
   } catch (err: any) {
-    console.error("Error calling OpenRouter:", err?.response?.data || err.message);
+    console.error("Error calling OpenRouter (generate):", err?.response?.data || err.message);
     res.status(500).json({ error: "Failed to generate script" });
   }
 });
 
 app.post("/api/edit", async (req, res) => {
-  const { script, start, end, selectedText, instruction } = req.body as {
+  const {
+    script,
+    start,
+    end,
+    selectedText,
+    instruction,
+    userApiKey,
+    userModel,
+  } = req.body as {
     script?: string;
     start?: number;
     end?: number;
     selectedText?: string;
     instruction?: string;
+    userApiKey?: string;
+    userModel?: string;
   };
 
   if (!script || typeof script !== "string") {
@@ -112,12 +174,11 @@ app.post("/api/edit", async (req, res) => {
   const before = script.slice(0, start);
   const after = script.slice(end);
 
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  const baseUrl = process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
-  const model = process.env.OPENROUTER_MODEL || "openai/gpt-5";
-
-  if (!apiKey) {
-    console.error("Missing OPENROUTER_API_KEY");
+  let config: AiConfig;
+  try {
+    config = getAiConfig({ userApiKey, userModel });
+  } catch (err: any) {
+    console.error("AI config error:", err.message);
     return res.status(500).json({ error: "Server not configured for AI" });
   }
 
@@ -136,9 +197,9 @@ app.post("/api/edit", async (req, res) => {
 
   try {
     const response = await axios.post(
-      `${baseUrl}/chat/completions`,
+      `${config.baseUrl}/chat/completions`,
       {
-        model,
+        model: config.model,
         messages: [
           { role: "system", content: systemPrompt },
           {
@@ -155,7 +216,7 @@ app.post("/api/edit", async (req, res) => {
       },
       {
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${config.apiKey}`,
           "Content-Type": "application/json",
         },
       }
@@ -176,9 +237,13 @@ app.post("/api/edit", async (req, res) => {
       replacement = raw.trim();
     }
 
-    return res.json({ replacement });
+    return res.json({
+      replacement,
+      mode: config.mode,
+      modelUsed: config.model,
+    });
   } catch (err: any) {
-    console.error("Error calling OpenRouter for edit:", err?.response?.data || err.message);
+    console.error("Error calling OpenRouter (edit):", err?.response?.data || err.message);
     return res.status(500).json({ error: "Failed to edit selection" });
   }
 });
