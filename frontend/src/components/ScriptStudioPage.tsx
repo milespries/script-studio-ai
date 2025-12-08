@@ -591,7 +591,7 @@ export function ScriptStudioPage() {
             </h1>
             <span
               className={
-                'hidden rounded-full border px-2.5 py-1 text-[11px] font-medium sm:inline ' +
+                'rounded-full border px-2.5 py-1 text-[11px] font-medium ' +
                 modeBadgeClass
               }
             >
